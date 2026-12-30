@@ -103,7 +103,7 @@ check_closed() {
 }
 
 setup() {
-    local plan=() file='' flags error command keep=''
+    local plan=() file='' flags error keep=''
 
     [ "${XDG_SESSION_TYPE:-}" != x11 ] || die "rustytsc needs Wayland. On X11, stay with FreeRDP."
     command -v winapps > /dev/null || [ -x "$HOME/.local/bin/winapps" ] ||
@@ -126,9 +126,9 @@ setup() {
         plan+=("put the translator in $translator")
     [ "$(value FREERDP_COMMAND "$conf")" = "$translator" ] || plan+=("winapps.conf: $command_line")
     [ -z "$(value RDP_PASS "$conf")" ] || plan+=("winapps.conf: $pass_line (rustytsc asks for the password, and can remember it)")
-    # One from an earlier time, before going back by hand, is out of date.
-    command=$(value FREERDP_COMMAND "$conf")
-    [ -e "$backup" ] && [[ $command == *freerdp-rustytsc* ]] || keep=1
+    # A password set since makes an earlier one out of date; without one, that may be the only
+    # place that still has it.
+    [ -e "$backup" ] && [ -z "$(value RDP_PASS "$conf")" ] || keep=1
     [ -z "$keep" ] || plan+=("keep winapps.conf as it is now in $backup, the password included")
     plan+=("give the Windows programs' launchers their own icons")
 

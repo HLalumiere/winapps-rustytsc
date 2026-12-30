@@ -50,8 +50,14 @@ for f in "$mine"/*.desktop "$system"/*.desktop; do
     if [ "$f" = "$to" ]; then
         # A copy made here, and not changed since: made anew from the system's, or not needed.
         # (Before there were notes, it was the same as the system's but for the class.)
-        sum=$(body "$f")
-        if [ "$(key "$copy_key" "$f")" = "$sum" ] || { [ -f "$original" ] && [ "$(body "$original")" = "$sum" ]; }; then
+        # With a class of the user's own, it is the user's.
+        sum=$(body "$f") unchanged=
+        case $(key StartupWMClass "$f") in
+            "$ours"* | "$(key StartupWMClass "$original" 2> /dev/null)") unchanged=1 ;;
+        esac
+        [ -z "$(key "$class_key" "$f")" ] || unchanged=
+        if [ -n "$unchanged" ] && {
+            [ "$(key "$copy_key" "$f")" = "$sum" ] || { [ -f "$original" ] && [ "$(body "$original")" = "$sum" ]; }; }; then
             if [ -n "$undo" ] || [ ! -f "$original" ]; then
                 rm -f "$f"
                 echo "$app: copy removed"
