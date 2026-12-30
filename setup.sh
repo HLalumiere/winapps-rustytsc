@@ -130,7 +130,7 @@ setup() {
     # place that still has it.
     [ -e "$backup" ] && [ -z "$(value RDP_PASS "$conf")" ] || keep=1
     [ -z "$keep" ] || plan+=("keep winapps.conf as it is now in $backup, the password included")
-    plan+=("give the Windows programs' launchers their own icons")
+    plan+=("name the windows in the Windows programs' launchers, for their icons (may ask for your password, for sudo)")
 
     echo "This will:"
     printf '  - %s\n' "${plan[@]}"
@@ -170,7 +170,7 @@ undo() {
 
     echo "This will:"
     echo "  - put FREERDP_COMMAND and RDP_PASS in winapps.conf back as they were"
-    echo "  - give the launchers WinApps' names again"
+    echo "  - put the launchers back as they were (may ask for your password, for sudo)"
     echo "  - remove $translator and $backup"
     confirm
 
