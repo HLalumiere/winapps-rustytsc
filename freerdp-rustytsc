@@ -1,10 +1,9 @@
 #!/bin/bash
 # Lets an unmodified WinApps use the official rustytsc (1.10.0 or later) as its client.
 #
-# In winapps.conf:
-#   FREERDP_COMMAND="freerdp-rustytsc"   # this file, on PATH
-#   RDP_ASKPASS="true"                   # so WinApps puts no password on a command line
-#   RDP_PASS=""
+# setup.sh puts it in ~/.local/bin and sets winapps.conf:
+#   FREERDP_COMMAND="$HOME/.local/bin/freerdp-rustytsc"
+#   RDP_PASS=""   # so WinApps puts no password on a command line
 # The first connection asks for the certificate and the password in rustytsc's own dialogs;
 # with "Don't ask me again" and "Remember me" ticked, nothing asks again.
 #

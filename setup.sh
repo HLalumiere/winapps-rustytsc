@@ -1,0 +1,167 @@
+#!/bin/bash
+# Sets an installed WinApps up to use rustytsc: rustytsc itself, the translator, the icons and
+# winapps.conf. It shows what it will change and asks once. Running it again is harmless.
+#
+#   ./setup.sh          for rustytsc
+#   ./setup.sh --undo   back to FreeRDP (rustytsc stays installed)
+set -euo pipefail
+
+here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+conf=$HOME/.config/winapps/winapps.conf
+backup=$conf.before-rustytsc
+translator=$HOME/.local/bin/freerdp-rustytsc
+releases=https://github.com/HLalumiere/rustytsc/releases
+needed=1.10.0
+# As it is written in winapps.conf, which is a shell script: $HOME stays as it is.
+# shellcheck disable=SC2016
+command_line='FREERDP_COMMAND="$HOME/.local/bin/freerdp-rustytsc"'
+pass_line='RDP_PASS=""'
+
+tmp=$(mktemp -d)
+trap 'rm -rf "$tmp"' EXIT
+
+die() { echo "setup.sh: $*" >&2; exit 1; }
+
+confirm() {
+    local answer=
+    read -r -p "Go on? [y/N] " answer || true
+    [[ $answer == [yY]* ]] || { echo "Nothing changed."; exit 0; }
+}
+
+# line KEY FILE: the last line that sets it, the one that counts.
+line() { grep -E "^[[:space:]]*(export[[:space:]]+)?$1=" "$2" | tail -n 1 || true; }
+
+# value KEY FILE: what it is set to. WinApps runs this file in the same way.
+value() { (set +eu; unset "$1"; . "$2" > /dev/null 2>&1; printf '%s' "${!1:-}"); }
+
+# set_lines FREERDP_COMMAND-LINE RDP_PASS-LINE: puts both in winapps.conf, and leaves the rest.
+set_lines() {
+    COMMAND=$1 PASS=$2 awk '
+        function put(key) { if (!done[key]++) print ENVIRON[key] }
+        /^[[:space:]]*(export[[:space:]]+)?FREERDP_COMMAND=/ { put("COMMAND"); next }
+        /^[[:space:]]*(export[[:space:]]+)?RDP_PASS=/ { put("PASS"); next }
+        { print }
+        END { put("COMMAND"); put("PASS") }' "$conf" > "$tmp/conf"
+    bash -n "$tmp/conf" || die "winapps.conf would be broken, so it was left as it is"
+    # Written into, not replaced: it may be a link, and it keeps its permissions.
+    cat "$tmp/conf" > "$conf"
+}
+
+rustytsc_version() { rustytsc --version 2> /dev/null | grep -oE '[0-9]+(\.[0-9]+)+' | head -n 1 || true; }
+
+rustytsc_ok() {
+    local have
+    have=$(rustytsc_version)
+    [ -n "$have" ] && [ "$(printf '%s\n' "$needed" "$have" | sort -V | head -n 1)" = "$needed" ]
+}
+
+# The end of the package's file name for this system; empty where there is none.
+package_suffix() {
+    [ "$(uname -m)" = x86_64 ] || return 0
+    (
+        set +u
+        . /etc/os-release
+        # The code name also tells the systems made from Ubuntu or Debian.
+        case ${UBUNTU_CODENAME:-${DEBIAN_CODENAME:-${VERSION_CODENAME:-$ID$VERSION_ID}}} in
+            noble) echo "+ubuntu24.04_amd64.deb" ;;
+            resolute) echo "+ubuntu26.04_amd64.deb" ;;
+            trixie) echo "+debian13_amd64.deb" ;;
+            *) [ "$ID" != fedora ] || echo ".fc$VERSION_ID.x86_64.rpm" ;;
+        esac
+    )
+}
+
+install_rustytsc() {
+    local file
+    curl -fsSL -o "$tmp/SHA256SUMS" "$releases/latest/download/SHA256SUMS" || die "can't reach $releases"
+    file=$(awk -v end="$suffix" '{ sub(/^\*/, "", $2) }
+        substr($2, length($2) - length(end) + 1) == end { print $2; exit }' "$tmp/SHA256SUMS")
+    [[ $file =~ ^rustytsc[A-Za-z0-9._+-]*$ ]] || die "the latest release has no package for this system: see $releases"
+    echo "Downloading $file"
+    curl -fL --progress-bar -o "$tmp/$file" "$releases/latest/download/$file" || die "the download failed"
+    (cd "$tmp" && sha256sum --check --ignore-missing --strict SHA256SUMS) || die "the download is damaged, and wasn't installed"
+    # apt reads the package as a user of its own.
+    chmod 755 "$tmp"
+    case $file in
+        *.deb) sudo apt-get install -y "$tmp/$file" ;;
+        *.rpm) sudo dnf install -y "$tmp/$file" ;;
+    esac
+    hash -r
+    rustytsc_ok || die "rustytsc was installed, but 'rustytsc --version' doesn't say $needed or later"
+}
+
+check_closed() {
+    ! pgrep -u "$UID" -x 'freerdp-rustyts|xfreerdp3?|wlfreerdp3?|sdl3?-freerdp3?' > /dev/null ||
+        die "close the Windows programs first"
+}
+
+setup() {
+    local plan=() install=0 suffix='' flags error
+
+    [ "${XDG_SESSION_TYPE:-}" != x11 ] || die "rustytsc needs Wayland. On X11, stay with FreeRDP."
+    command -v winapps > /dev/null || [ -x "$HOME/.local/bin/winapps" ] ||
+        die "WinApps isn't installed. Set it up first: https://github.com/winapps-org/winapps"
+
+    # The translator says itself which options it takes: run with "true" as its rustytsc.
+    for flags in RDP_FLAGS RDP_FLAGS_NON_WINDOWS RDP_FLAGS_WINDOWS; do
+        # shellcheck disable=SC2046 # WinApps splits them into words too.
+        error=$(RUSTYTSC=true "$here/freerdp-rustytsc" /v:check $(value "$flags" "$conf") 2>&1 > /dev/null) ||
+            die "$flags in winapps.conf: ${error#freerdp-rustytsc: }"
+    done
+
+    if ! rustytsc_ok; then
+        suffix=$(package_suffix)
+        [ -n "$suffix" ] || die "install rustytsc $needed or later first, as a package: $releases"
+        install=1
+        plan+=("install rustytsc's latest release from GitHub (asks for your password, for sudo)")
+    fi
+    { [ ! -L "$translator" ] && [ -x "$translator" ] && cmp -s "$here/freerdp-rustytsc" "$translator"; } ||
+        plan+=("put the translator in $translator")
+    [ "$(value FREERDP_COMMAND "$conf")" = "$translator" ] || plan+=("winapps.conf: $command_line")
+    [ -z "$(value RDP_PASS "$conf")" ] || plan+=("winapps.conf: $pass_line (rustytsc asks for the password, and can remember it)")
+    [ -e "$backup" ] || plan+=("keep winapps.conf as it is now in $backup, the password included")
+    plan+=("give the Windows programs' launchers their own icons")
+
+    echo "This will:"
+    printf '  - %s\n' "${plan[@]}"
+    confirm
+
+    # winapps.conf comes last: if something fails before, WinApps works as it did.
+    [ "$install" = 0 ] || install_rustytsc
+    mkdir -p "${translator%/*}"
+    # An old link would otherwise be followed.
+    rm -f "$translator"
+    install -m 755 "$here/freerdp-rustytsc" "$translator"
+    bash "$here/fix-icons.sh"
+    [ -e "$backup" ] || install -m 600 "$conf" "$backup"
+    set_lines "$command_line" "$pass_line"
+    [ "$(value FREERDP_COMMAND "$conf")" = "$translator" ] && [ -z "$(value RDP_PASS "$conf")" ] ||
+        die "winapps.conf doesn't give the values just written: look at FREERDP_COMMAND and RDP_PASS in it"
+    echo "Done, with rustytsc $(rustytsc_version). Open a Windows program to try it."
+}
+
+undo() {
+    local old_command old_pass
+    [ -f "$backup" ] || die "$backup isn't there, so there is nothing to go back to"
+    old_command=$(line FREERDP_COMMAND "$backup")
+    old_pass=$(line RDP_PASS "$backup")
+    # Set up by hand before this script: WinApps finds FreeRDP by itself with nothing set.
+    [[ $(value FREERDP_COMMAND "$backup") != *freerdp-rustytsc* ]] || old_command='FREERDP_COMMAND=""'
+
+    echo "This will:"
+    echo "  - put FREERDP_COMMAND and RDP_PASS in winapps.conf back as they were"
+    echo "  - give the launchers WinApps' names again"
+    echo "  - remove $translator and $backup"
+    confirm
+
+    set_lines "${old_command:-FREERDP_COMMAND=\"\"}" "${old_pass:-$pass_line}"
+    bash "$here/fix-icons.sh" --undo
+    rm -f "$translator" "$backup"
+    echo "Done. WinApps needs FreeRDP 3 installed; rustytsc is still installed too."
+}
+
+case ${1:-} in '' | --undo) ;; *) echo "usage: setup.sh [--undo]" >&2; exit 2 ;; esac
+[ "$UID" != 0 ] || die "run it as your own user, without sudo"
+[ -f "$conf" ] || die "$conf isn't there. Set WinApps up first: https://github.com/winapps-org/winapps"
+check_closed
+if [ "${1:-}" = --undo ]; then undo; else setup; fi
