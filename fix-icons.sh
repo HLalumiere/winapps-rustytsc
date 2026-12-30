@@ -7,12 +7,38 @@
 #   fix-icons.sh --undo   as WinApps had them, for FreeRDP
 set -eu
 case ${1:-} in '' | --undo) ;; *) echo "usage: fix-icons.sh [--undo]" >&2; exit 2 ;; esac
+undo=${1:-}
 data=${XDG_DATA_HOME:-$HOME/.local/share}
 mine=$data/applications system=${SYSTEM_APPLICATIONS:-/usr/share/applications}
+ours=io.github.hlalumiere.rustytsc-
+# What this script notes in a launcher: in a copy of a system one, its checksum; in the user's
+# own, the StartupWMClass it had.
+copy_key=X-WinApps-Rustytsc-Copy class_key=X-WinApps-Rustytsc-Class
 mkdir -p "$mine"
 
 # value KEY FILE: what an app's info file sets it to (read, not run).
 value() { sed -n "s/^$1=\"\(.*\)\".*/\1/p" "$2" | head -n 1; }
+
+# key KEY FILE: a launcher's.
+key() { sed -n "s/^$1=//p" "$2" | head -n 1; }
+
+# body FILE: the checksum of a launcher without the lines this script writes.
+body() { { grep -avE '^(StartupWMClass|X-WinApps-Rustytsc-[A-Za-z]*)=' "$1" || true; } | cksum | tr ' ' -; }
+
+# write FROM TO CLASS NOTE: a launcher with that StartupWMClass and note, either may be empty.
+write() {
+    local tmp
+    tmp=$(mktemp "$mine/.fix-icons.XXXXXX")
+    CLASS=$3 NOTE=$4 awk '
+        /^(StartupWMClass|X-WinApps-Rustytsc-[A-Za-z]*)=/ { next }
+        { print }
+        /^\[Desktop Entry\]/ {
+            if (ENVIRON["CLASS"] != "") print "StartupWMClass=" ENVIRON["CLASS"]
+            if (ENVIRON["NOTE"] != "") print ENVIRON["NOTE"]
+        }' "$1" > "$tmp"
+    chmod 644 "$tmp"
+    mv "$tmp" "$2"
+}
 
 n=0
 for f in "$mine"/*.desktop "$system"/*.desktop; do
@@ -20,13 +46,32 @@ for f in "$mine"/*.desktop "$system"/*.desktop; do
     app=$(sed -n 's/^Exec=\(.*\/\)\{0,1\}winapps \([^ ]*\).*/\2/p' "$f" | head -n 1)
     # The full desktop is no program.
     [ -n "$app" ] && [ "$app" != windows ] || continue
-    to=$mine/${f##*/}
-    # The user's own goes before the system's.
-    [ "$f" = "$to" ] || [ ! -e "$to" ] || continue
-    info= label=$app
+    to=$mine/${f##*/} original=$system/${f##*/} from=$f copy=
+    if [ "$f" = "$to" ]; then
+        # A copy made here, and not changed since: made anew from the system's, or not needed.
+        # (Before there were notes, it was the same as the system's but for the class.)
+        sum=$(body "$f")
+        if [ "$(key "$copy_key" "$f")" = "$sum" ] || { [ -f "$original" ] && [ "$(body "$original")" = "$sum" ]; }; then
+            if [ -n "$undo" ] || [ ! -f "$original" ]; then
+                rm -f "$f"
+                echo "$app: copy removed"
+                n=$((n + 1))
+                continue
+            fi
+            from=$original copy=1
+        fi
+    else
+        # The user's own goes before the system's, which is as WinApps had it.
+        [ -z "$undo" ] && [ ! -e "$to" ] || continue
+        copy=1
+    fi
+
+    info='' label=$app
     if [ "$app" = manual ]; then
         # A launcher of the user's own, for a program by its path: "winapps manual C:\...\x.exe".
-        program=$(sed -n 's/^Exec=.*winapps manual //p' "$f" | head -n 1 | grep -io '^.*\.exe' || true)
+        # WinApps takes the first argument only.
+        program=$(sed -n 's/^Exec=.*winapps manual //p' "$from" | head -n 1 |
+            sed -e 's/^"\([^"]*\)".*/\1/' -e t -e 's/ .*//' | grep -ai '\.exe$' || true)
         # Without one it opens links, and has no windows of its own.
         [ -n "$program" ] || continue
         label=${f##*/}
@@ -37,27 +82,22 @@ for f in "$mine"/*.desktop "$system"/*.desktop; do
         [ -n "$info" ] || { echo "$app: skipped, WinApps doesn't know it"; continue; }
         program=$(value WIN_EXECUTABLE "$info")
     fi
-    if [ "${1:-}" != --undo ]; then
-        # As rustytsc: the program's file name in lower case, letters and digits, without .exe.
-        name=$(printf '%s\n' "$program" | tr '[:upper:]' '[:lower:]' | sed 's/.*[\/]//; s/\.exe$//' | tr -cd 'a-z0-9')
-        class=io.github.hlalumiere.rustytsc-$name
-        [ -n "$name" ] || class=
-    elif [ -n "$info" ]; then
-        class=$(value FULL_NAME "$info")
+
+    had=$(key StartupWMClass "$from")
+    case $had in "$ours"*) had=$(key "$class_key" "$from") ;; esac
+    if [ -n "$undo" ]; then
+        [ -n "$had" ] || [ -z "$info" ] || had=$(value FULL_NAME "$info")
+        write "$from" "$to" "$had" ''
+        echo "$label: ${had:-no name}"
     else
-        # WinApps gives these no name. One of the user's own isn't ours to take away.
-        grep -q '^StartupWMClass=io\.github\.hlalumiere\.rustytsc-' "$f" || continue
-        class=none
+        # As rustytsc: the program's file name in lower case, its first 64 letters and digits,
+        # without .exe.
+        name=$(printf '%s\n' "$program" | tr '[:upper:]' '[:lower:]' | sed 's/.*[\\/]//; s/\.exe$//' | tr -cd 'a-z0-9' | cut -c 1-64)
+        [ -n "$name" ] || { echo "$label: skipped, no program in it"; continue; }
+        if [ -n "$copy" ]; then note=$copy_key=$(body "$from"); else note=${had:+$class_key=$had}; fi
+        write "$from" "$to" "$ours$name" "$note"
+        echo "$label: $ours$name"
     fi
-    [ -n "$class" ] || { echo "$label: skipped, no program in it"; continue; }
-    tmp=$(mktemp "$mine/.fix-icons.XXXXXX")
-    CLASS=$class awk '
-        /^StartupWMClass=/ { next }
-        { print }
-        /^\[Desktop Entry\]/ && ENVIRON["CLASS"] != "none" { print "StartupWMClass=" ENVIRON["CLASS"] }' "$f" > "$tmp"
-    chmod 644 "$tmp"
-    mv "$tmp" "$to"
-    echo "$label: $class"
     n=$((n + 1))
 done
 echo "$n launchers done. Close the programs and open them again."

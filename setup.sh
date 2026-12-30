@@ -29,14 +29,14 @@ confirm() {
 }
 
 # line KEY FILE: the last line that sets it, the one that counts.
-line() { grep -E "^[[:space:]]*(export[[:space:]]+)?$1=" "$2" | tail -n 1 || true; }
+line() { grep -aE "^[[:space:]]*(export[[:space:]]+)?$1=" "$2" | tail -n 1 || true; }
 
 # value KEY FILE: what it is set to. WinApps runs this file in the same way.
 value() { (set +eu; unset "$1"; . "$2" > /dev/null 2>&1; printf '%s' "${!1:-}"); }
 
 # set_lines FREERDP_COMMAND-LINE RDP_PASS-LINE: puts both in winapps.conf, and leaves the rest.
 set_lines() {
-    COMMAND=$1 PASS=$2 awk '
+    COMMAND=$1 PASS=$2 LC_ALL=C awk '
         function put(key) { if (!done[key]++) print ENVIRON[key] }
         /^[[:space:]]*(export[[:space:]]+)?FREERDP_COMMAND=/ { put("COMMAND"); next }
         /^[[:space:]]*(export[[:space:]]+)?RDP_PASS=/ { put("PASS"); next }
@@ -71,12 +71,18 @@ package_suffix() {
     )
 }
 
-install_rustytsc() {
-    local file
+# Sets file to the latest release's package for this system.
+find_package() {
+    local suffix
+    suffix=$(package_suffix)
+    [ -n "$suffix" ] || die "install rustytsc $needed or later first, as a package: $releases"
     curl -fsSL -o "$tmp/SHA256SUMS" "$releases/latest/download/SHA256SUMS" || die "can't reach $releases"
     file=$(awk -v end="$suffix" '{ sub(/^\*/, "", $2) }
         substr($2, length($2) - length(end) + 1) == end { print $2; exit }' "$tmp/SHA256SUMS")
     [[ $file =~ ^rustytsc[A-Za-z0-9._+-]*$ ]] || die "the latest release has no package for this system: see $releases"
+}
+
+install_rustytsc() {
     echo "Downloading $file"
     curl -fL --progress-bar -o "$tmp/$file" "$releases/latest/download/$file" || die "the download failed"
     (cd "$tmp" && sha256sum --check --ignore-missing --strict SHA256SUMS) || die "the download is damaged, and wasn't installed"
@@ -86,6 +92,7 @@ install_rustytsc() {
         *.deb) sudo apt-get install -y "$tmp/$file" ;;
         *.rpm) sudo dnf install -y "$tmp/$file" ;;
     esac
+    chmod 700 "$tmp"
     hash -r
     rustytsc_ok || die "rustytsc was installed, but 'rustytsc --version' doesn't say $needed or later"
 }
@@ -96,11 +103,13 @@ check_closed() {
 }
 
 setup() {
-    local plan=() install=0 suffix='' flags error
+    local plan=() file='' flags error command keep=''
 
     [ "${XDG_SESSION_TYPE:-}" != x11 ] || die "rustytsc needs Wayland. On X11, stay with FreeRDP."
     command -v winapps > /dev/null || [ -x "$HOME/.local/bin/winapps" ] ||
         die "WinApps isn't installed. Set it up first: https://github.com/winapps-org/winapps"
+
+    [ -n "${XDG_RUNTIME_DIR:-}" ] || die "XDG_RUNTIME_DIR isn't set: run this in your desktop session"
 
     # The translator says itself which options it takes: run with "true" as its rustytsc.
     for flags in RDP_FLAGS RDP_FLAGS_NON_WINDOWS RDP_FLAGS_WINDOWS; do
@@ -110,16 +119,17 @@ setup() {
     done
 
     if ! rustytsc_ok; then
-        suffix=$(package_suffix)
-        [ -n "$suffix" ] || die "install rustytsc $needed or later first, as a package: $releases"
-        install=1
-        plan+=("install rustytsc's latest release from GitHub (asks for your password, for sudo)")
+        find_package
+        plan+=("install $file from rustytsc's latest release (asks for your password, for sudo)")
     fi
     { [ ! -L "$translator" ] && [ -x "$translator" ] && cmp -s "$here/freerdp-rustytsc" "$translator"; } ||
         plan+=("put the translator in $translator")
     [ "$(value FREERDP_COMMAND "$conf")" = "$translator" ] || plan+=("winapps.conf: $command_line")
     [ -z "$(value RDP_PASS "$conf")" ] || plan+=("winapps.conf: $pass_line (rustytsc asks for the password, and can remember it)")
-    [ -e "$backup" ] || plan+=("keep winapps.conf as it is now in $backup, the password included")
+    # One from an earlier time, before going back by hand, is out of date.
+    command=$(value FREERDP_COMMAND "$conf")
+    [ -e "$backup" ] && [[ $command == *freerdp-rustytsc* ]] || keep=1
+    [ -z "$keep" ] || plan+=("keep winapps.conf as it is now in $backup, the password included")
     plan+=("give the Windows programs' launchers their own icons")
 
     echo "This will:"
@@ -127,26 +137,36 @@ setup() {
     confirm
 
     # winapps.conf comes last: if something fails before, WinApps works as it did.
-    [ "$install" = 0 ] || install_rustytsc
+    [ -z "$file" ] || install_rustytsc
     mkdir -p "${translator%/*}"
     # An old link would otherwise be followed.
     rm -f "$translator"
     install -m 755 "$here/freerdp-rustytsc" "$translator"
     bash "$here/fix-icons.sh"
-    [ -e "$backup" ] || install -m 600 "$conf" "$backup"
+    [ -z "$keep" ] || install -m 600 "$conf" "$backup"
     set_lines "$command_line" "$pass_line"
     [ "$(value FREERDP_COMMAND "$conf")" = "$translator" ] && [ -z "$(value RDP_PASS "$conf")" ] ||
         die "winapps.conf doesn't give the values just written: look at FREERDP_COMMAND and RDP_PASS in it"
     echo "Done, with rustytsc $(rustytsc_version). Open a Windows program to try it."
 }
 
+# old KEY: the line that sets it as the backup does.
+old() {
+    local found
+    found=$(line "$1" "$backup")
+    # Not on a line of its own: written anew.
+    [ -n "$found" ] || found=$1=$(printf '%q' "$(value "$1" "$backup")")
+    printf '%s\n' "$found"
+}
+
 undo() {
-    local old_command old_pass
+    local command pass old_command
     [ -f "$backup" ] || die "$backup isn't there, so there is nothing to go back to"
-    old_command=$(line FREERDP_COMMAND "$backup")
-    old_pass=$(line RDP_PASS "$backup")
+    old_command=$(old FREERDP_COMMAND)
+    command=$(value FREERDP_COMMAND "$backup")
+    pass=$(value RDP_PASS "$backup")
     # Set up by hand before this script: WinApps finds FreeRDP by itself with nothing set.
-    [[ $(value FREERDP_COMMAND "$backup") != *freerdp-rustytsc* ]] || old_command='FREERDP_COMMAND=""'
+    [[ $command != *freerdp-rustytsc* ]] || { old_command='FREERDP_COMMAND=""'; command=''; }
 
     echo "This will:"
     echo "  - put FREERDP_COMMAND and RDP_PASS in winapps.conf back as they were"
@@ -154,14 +174,20 @@ undo() {
     echo "  - remove $translator and $backup"
     confirm
 
-    set_lines "${old_command:-FREERDP_COMMAND=\"\"}" "${old_pass:-$pass_line}"
+    set_lines "$old_command" "$(old RDP_PASS)"
+    [ "$(value FREERDP_COMMAND "$conf")" = "$command" ] && [ "$(value RDP_PASS "$conf")" = "$pass" ] ||
+        die "winapps.conf didn't come out as it was. The one from before is still in $backup"
     bash "$here/fix-icons.sh" --undo
     rm -f "$translator" "$backup"
     echo "Done. WinApps needs FreeRDP 3 installed; rustytsc is still installed too."
+    [ -n "$pass" ] || [ -n "$(value RDP_ASKPASS "$conf")" ] ||
+        echo "There was no password to put back: set RDP_PASS in winapps.conf, or FreeRDP can't log in."
 }
 
 case ${1:-} in '' | --undo) ;; *) echo "usage: setup.sh [--undo]" >&2; exit 2 ;; esac
 [ "$UID" != 0 ] || die "run it as your own user, without sudo"
 [ -f "$conf" ] || die "$conf isn't there. Set WinApps up first: https://github.com/winapps-org/winapps"
+[ -w "$conf" ] || die "$conf can't be written to"
+bash -n "$conf" || die "$conf has an error in it: correct it first"
 check_closed
 if [ "${1:-}" = --undo ]; then undo; else setup; fi

@@ -33,12 +33,12 @@ Then open a program. rustytsc asks for the password, and can remember it.
 
 Run it again after a `git pull`, or after WinApps' `setup.sh`, which writes the launchers anew.
 
-`./setup.sh --undo` goes back to FreeRDP. For that, your `winapps.conf` from before is kept next to it as `winapps.conf.before-rustytsc`, readable only by you, with the password if it had one.
+`./setup.sh --undo` goes back to FreeRDP. For that, your `winapps.conf` from before is kept next to it as `winapps.conf.before-rustytsc`, readable only by you, with the password if it had one. If it had none, set `RDP_PASS` again yourself.
 
 ## Good to know
 
 - An option in `RDP_FLAGS` that the script doesn't know stops the launch, and a notification names it.
 - Programs share one Windows session, so opening Excel doesn't disconnect Word.
-- Used with Office on GNOME, with WinApps' Docker backend. Not tested: Podman, libvirt, and running `setup.sh` with rustytsc.
+- Used with Office on GNOME, with WinApps' Docker backend. Not tested: Podman, libvirt, and running WinApps' own `setup.sh` with rustytsc.
 
 Written with the help of Claude Code. MIT license.
