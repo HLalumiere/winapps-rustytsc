@@ -1,0 +1,101 @@
+#!/bin/bash
+# Lets an unmodified WinApps use the official rustytsc (1.10.0 or later) as its client.
+#
+# In winapps.conf:
+#   FREERDP_COMMAND="freerdp-rustytsc"   # this file, on PATH
+#   RDP_ASKPASS="true"                   # so WinApps puts no password on a command line
+#   RDP_PASS=""
+# The first connection asks for the certificate and the password in rustytsc's own dialogs;
+# with "Don't ask me again" and "Remember me" ticked, nothing asks again.
+#
+# The name matters: WinApps takes a process for its client only if its name has "freerdp" in
+# it. So this shell stays while the program runs, and isn't replaced by rustytsc; and it is
+# started by its own #! line, not by env, or its name would be "bash".
+set -u
+RUSTYTSC=${RUSTYTSC:-rustytsc}
+
+die() {
+    echo "freerdp-rustytsc: $*" >&2
+    command -v notify-send > /dev/null && notify-send --app-name=WinApps -- WinApps "$*" > /dev/null 2>&1
+    exit 2
+}
+
+server='' user='' domain='' program='' title='' home='' args=()
+# The same for every program, whether it opens a file or not: rustytsc shares a session only
+# between programs whose settings are the same.
+media=${REMOVABLE_MEDIA:-/run/media}
+declare -A drives=()
+lines=(
+    'redirectprinters:i:0' 'redirectsmartcards:i:0' 'redirectcomports:i:0' 'redirectwebauthn:i:0'
+)
+clipboard=1 sound=2 microphone=0 mode=1 scale=0
+
+for a; do
+    [[ $a == *[[:cntrl:]]* ]] && die "control character in an option"
+    case $a in
+        /v:*) server=${a#*:} ;;
+        /u:*) user=${a#*:} ;;
+        /d:*) domain=${a#*:} ;;
+        /p:*) [ "$a" = /p: ] || die "WinApps passed the password on the command line, where other programs can read it. Set RDP_ASKPASS=\"true\" and RDP_PASS=\"\" in winapps.conf." ;;
+        /t:*) title=${a#*:} ;;
+        /app:program:*)
+            f=${a#/app:program:}
+            # cmd comes last and is taken as it is, commas and quotes included.
+            # The media folder's name changes (see below), in the file's path as well.
+            [[ $f == *,cmd:* ]] && { cmd=${f#*,cmd:}; args+=("--app-args=${cmd/'\\tsclient\media\'/'\\tsclient\wa_media\'}"); f=${f%%,cmd:*}; }
+            [[ $f == *,name:* ]] && { args+=("--set=remoteapplicationname:s:${f##*,name:}"); f=${f%,name:*}; }
+            program=${f%%,hidef:*}
+            ;;
+        /drive:*,/*) f=${a#/drive:}; drives[${f%%,*}]=${f#*,} ;;
+        +home-drive | /home-drive) home=1 ;;
+        /scale-desktop:*) scale=${a#*:} ;;
+        /cert:fingerprint:sha256:*) args+=("--cert-fingerprint=${a#/cert:fingerprint:}") ;;
+        # rustytsc asks about a certificate it doesn't know, once, whatever is said here.
+        /cert:tofu | /cert:ignore) ;;
+        /sound* | /audio-mode:0) sound=0 ;;
+        /audio-mode:1) sound=1 ;;
+        /microphone*) microphone=1 ;;
+        +clipboard | /clipboard) clipboard=1 ;;
+        -clipboard) clipboard=0 ;;
+        /f) mode=2 ;;
+        /multimon) mode=2; args+=("$a") ;;
+        /w:* | /h:*) args+=("$a") ;;
+        # What rustytsc does by itself, or shows in its own way.
+        +auto-reconnect | [+/]dynamic-resolution | /wm-class:* | /scale-device:* | /network:* | /gfx* | /gdi:*) ;;
+        *) die "${a%%:*} isn't supported with rustytsc: take it out of RDP_FLAGS in winapps.conf" ;;
+    esac
+done
+[ -n "$server" ] || die "no computer (/v:) given"
+command -v "$RUSTYTSC" > /dev/null || die "rustytsc isn't installed"
+
+[ -n "$program" ] && { args+=("--app=$program"); [ -d "$media" ] && drives[media]=${drives[media]:-$media}; }
+# rustytsc shares no folder under a name that is itself a file's or folder's where it runs, and
+# started in / there is a /media.
+[ -n "${drives[media]:-}" ] && { drives[wa_media]=${drives[media]}; unset 'drives[media]'; }
+[ -z "$program" ] && [ -n "$title" ] && args+=("--title=$title")
+# WinApps says 100 where nothing is set: rustytsc then follows the screen's own scale.
+[ "$scale" = 100 ] && scale=0
+
+shared=${home:+%}
+for name in $(printf '%s\n' "${!drives[@]}" | sort); do
+    [[ ${drives[$name]} == *[\;\(\)]* ]] && die "the folder shared as $name has ; or ( ) in its name"
+    [ -d "${drives[$name]}" ] && shared+="${shared:+;}$name(${drives[$name]})"
+done
+lines+=("username:s:$user" "domain:s:$domain" "redirectclipboard:i:$clipboard" "audiomode:i:$sound"
+    "audiocapturemode:i:$microphone" "screen mode id:i:$mode" "desktopscalefactor:i:$scale" "drivestoredirect:s:$shared")
+
+file=$(mktemp "${XDG_RUNTIME_DIR:?}/winapps-XXXXXXXX.rdp") || die "can't write the connection file"
+trap 'rm -f "$file"' EXIT
+printf '%s\r\n' "${lines[@]}" > "$file"
+
+# "winapps killrdp": the sessions to this computer end, not only the wait for them.
+stop() {
+    trap '' TERM INT HUP
+    pkill -TERM -u "$UID" -f "rustytsc-session /v:${server//./\\.} "
+    kill "$pid" 2> /dev/null
+    exit 143
+}
+"$RUSTYTSC" --wait "/v:$server" --trust-file "${args[@]}" "$file" &
+pid=$!
+trap stop TERM INT HUP
+wait "$pid"
