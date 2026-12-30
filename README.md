@@ -27,7 +27,7 @@ It shows what it will change and asks once. It:
 - installs rustytsc from its latest release, if it is missing or too old, and checks the download's SHA-256;
 - puts the translator in `~/.local/bin`;
 - sets `FREERDP_COMMAND` and empties `RDP_PASS` in `~/.config/winapps/winapps.conf`;
-- gives the programs their own icons in the dock: in each launcher, the `StartupWMClass` line it had becomes a comment, and rustytsc's goes below it. It uses `sudo` for the launchers in `/usr/share/applications`, and adds or removes none.
+- gives the programs their own icons in the dock: in each launcher, the `StartupWMClass` line it had becomes a comment, and rustytsc's goes below it. It uses `sudo` for the launchers in `/usr/share/applications`, which every user of the computer shares, and adds or removes none.
 
 Then open a program. rustytsc asks for the password, and can remember it.
 

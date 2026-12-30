@@ -22,7 +22,7 @@ save() {
 
 n=0
 for f in "$data"/applications/*.desktop "$system"/*.desktop; do
-    [ -f "$f" ] || continue
+    [ -f "$f" ] && [ -r "$f" ] || continue
     app=$(sed -n 's/^Exec=\(.*\/\)\{0,1\}winapps \([^ ]*\).*/\2/p' "$f" | sed -n 1p)
     # The full desktop is no program.
     [ -n "$app" ] && [ "$app" != windows ] || continue
@@ -72,6 +72,8 @@ for f in "$data"/applications/*.desktop "$system"/*.desktop; do
             { print }
             /^\[Desktop Entry\]/ && ENVIRON["HAS"] == 0 && !done { print ENVIRON["NEW"]; done = 1 }' "$f" > "$tmp"
     fi
+    # awk ends the last line, whether it was or not.
+    [ -z "$(tail -c 1 "$f")" ] || truncate -s -1 "$tmp"
     if cmp -s "$tmp" "$f"; then
         echo "$f: nothing to change"
     else
