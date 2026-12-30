@@ -23,28 +23,41 @@ for f in "$mine"/*.desktop "$system"/*.desktop; do
     to=$mine/${f##*/}
     # The user's own goes before the system's.
     [ "$f" = "$to" ] || [ ! -e "$to" ] || continue
-    info=
-    for d in "$data" "${SYSTEM_WINAPPS:-/usr/local/share}"; do
-        [ -f "$d/winapps/apps/$app/info" ] && { info=$d/winapps/apps/$app/info; break; }
-    done
-    [ -n "$info" ] || { echo "$app: skipped, WinApps doesn't know it"; continue; }
-    if [ "${1:-}" = --undo ]; then
-        class=$(value FULL_NAME "$info")
+    info= label=$app
+    if [ "$app" = manual ]; then
+        # A launcher of the user's own, for a program by its path: "winapps manual C:\...\x.exe".
+        program=$(sed -n 's/^Exec=.*winapps manual //p' "$f" | head -n 1 | grep -io '^.*\.exe' || true)
+        # Without one it opens links, and has no windows of its own.
+        [ -n "$program" ] || continue
+        label=${f##*/}
     else
+        for d in "$data" "${SYSTEM_WINAPPS:-/usr/local/share}"; do
+            [ -f "$d/winapps/apps/$app/info" ] && { info=$d/winapps/apps/$app/info; break; }
+        done
+        [ -n "$info" ] || { echo "$app: skipped, WinApps doesn't know it"; continue; }
+        program=$(value WIN_EXECUTABLE "$info")
+    fi
+    if [ "${1:-}" != --undo ]; then
         # As rustytsc: the program's file name in lower case, letters and digits, without .exe.
-        name=$(value WIN_EXECUTABLE "$info" | tr '[:upper:]' '[:lower:]' | sed 's/.*[\\/]//; s/\.exe$//' | tr -cd 'a-z0-9')
+        name=$(printf '%s\n' "$program" | tr '[:upper:]' '[:lower:]' | sed 's/.*[\/]//; s/\.exe$//' | tr -cd 'a-z0-9')
         class=io.github.hlalumiere.rustytsc-$name
         [ -n "$name" ] || class=
+    elif [ -n "$info" ]; then
+        class=$(value FULL_NAME "$info")
+    else
+        # WinApps gives these no name. One of the user's own isn't ours to take away.
+        grep -q '^StartupWMClass=io\.github\.hlalumiere\.rustytsc-' "$f" || continue
+        class=none
     fi
-    [ -n "$class" ] || { echo "$app: skipped, no program in $info"; continue; }
+    [ -n "$class" ] || { echo "$label: skipped, no program in it"; continue; }
     tmp=$(mktemp "$mine/.fix-icons.XXXXXX")
     CLASS=$class awk '
         /^StartupWMClass=/ { next }
         { print }
-        /^\[Desktop Entry\]/ { print "StartupWMClass=" ENVIRON["CLASS"] }' "$f" > "$tmp"
+        /^\[Desktop Entry\]/ && ENVIRON["CLASS"] != "none" { print "StartupWMClass=" ENVIRON["CLASS"] }' "$f" > "$tmp"
     chmod 644 "$tmp"
     mv "$tmp" "$to"
-    echo "$app: $class"
+    echo "$label: $class"
     n=$((n + 1))
 done
 echo "$n launchers done. Close the programs and open them again."
